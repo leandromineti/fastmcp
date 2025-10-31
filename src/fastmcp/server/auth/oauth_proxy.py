@@ -1171,10 +1171,13 @@ class OAuthProxy(OAuthProvider):
             created_at=time.time(),
             raw_token_data=idp_tokens,
         )
+        # Use refresh token TTL to ensure tokens survive across multiple refresh cycles
+        # Access token TTL would cause premature deletion while refresh token still valid
+        upstream_ttl = refresh_expires_in or (60 * 60 * 24 * 30)  # 30 days default
         await self._upstream_token_store.put(
             key=upstream_token_id,
             value=upstream_token_set,
-            ttl=expires_in,  # Auto-expire when access token expires
+            ttl=upstream_ttl,  # Auto-expire when refresh token expires
         )
         logger.debug("Stored encrypted upstream tokens (jti=%s)", access_jti[:8])
 
@@ -1367,10 +1370,13 @@ class OAuthProxy(OAuthProvider):
                 )
 
         upstream_token_set.raw_token_data = token_response
+        # Use refresh token TTL to ensure tokens survive across multiple refresh cycles
+        # Access token TTL would cause premature deletion while refresh token still valid
+        upstream_ttl = new_refresh_expires_in or (60 * 60 * 24 * 30)  # 30 days default
         await self._upstream_token_store.put(
             key=upstream_token_set.upstream_token_id,
             value=upstream_token_set,
-            ttl=new_expires_in,  # Auto-expire when refreshed access token expires
+            ttl=upstream_ttl,  # Auto-expire when refresh token expires
         )
 
         # Issue new minimal FastMCP access token (just a reference via JTI)
