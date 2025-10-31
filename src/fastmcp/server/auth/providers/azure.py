@@ -327,18 +327,18 @@ class AzureProvider(OAuthProxy):
         separator = "&" if "?" in auth_url else "?"
         return f"{auth_url}{separator}prompt=select_account"
 
-    def _build_upstream_authorize_url(
-        self, txn_id: str, transaction: dict[str, Any]
-    ) -> str:
-        """Build Azure authorization URL with prefixed scopes.
+    def _prefix_scopes_for_azure(self, unprefixed_scopes: list[str]) -> list[str]:
+        """Prefix scopes with identifier_uri for Azure requests.
 
-        Overrides parent to prefix scopes with identifier_uri before sending to Azure,
-        while keeping unprefixed scopes in the transaction for MCP clients.
+        Helper method to ensure consistent scope prefixing across authorization
+        and token refresh requests.
+
+        Args:
+            unprefixed_scopes: List of unprefixed scope names
+
+        Returns:
+            List of prefixed scopes ready for Azure API calls
         """
-        # Get unprefixed scopes from transaction
-        unprefixed_scopes = transaction.get("scopes") or self.required_scopes or []
-
-        # Prefix scopes for Azure authorization request
         prefixed_scopes = []
         for scope in unprefixed_scopes:
             if "://" in scope or "/" in scope:
@@ -352,9 +352,54 @@ class AzureProvider(OAuthProxy):
         if self.additional_authorize_scopes:
             prefixed_scopes.extend(self.additional_authorize_scopes)
 
+        return prefixed_scopes
+
+    def _build_upstream_authorize_url(
+        self, txn_id: str, transaction: dict[str, Any]
+    ) -> str:
+        """Build Azure authorization URL with prefixed scopes.
+
+        Overrides parent to prefix scopes with identifier_uri before sending to Azure,
+        while keeping unprefixed scopes in the transaction for MCP clients.
+        """
+        # Get unprefixed scopes from transaction
+        unprefixed_scopes = transaction.get("scopes") or self.required_scopes or []
+
+        # Prefix scopes for Azure authorization request
+        prefixed_scopes = self._prefix_scopes_for_azure(unprefixed_scopes)
+
         # Temporarily modify transaction dict for parent's URL building
         modified_transaction = transaction.copy()
         modified_transaction["scopes"] = prefixed_scopes
 
         # Let parent build the URL with prefixed scopes
         return super()._build_upstream_authorize_url(txn_id, modified_transaction)
+
+    async def exchange_refresh_token(
+        self,
+        client: "OAuthClientInformationFull",
+        refresh_token: Any,
+        scopes: list[str],
+    ) -> Any:
+        """Exchange refresh token for new access token with properly prefixed scopes.
+
+        Overrides parent to ensure scopes are prefixed with identifier_uri when
+        refreshing tokens with Azure AD, matching the scope format used during
+        initial authorization.
+
+        This fixes AADSTS65001 errors during token refresh where Azure rejects
+        unprefixed scopes that don't match the originally consented prefixed scopes.
+
+        Args:
+            client: OAuth client information
+            refresh_token: The refresh token to exchange
+            scopes: List of unprefixed scope names
+
+        Returns:
+            New OAuth token set with refreshed access token
+        """
+        # Prefix scopes for Azure refresh request
+        prefixed_scopes = self._prefix_scopes_for_azure(scopes)
+
+        # Call parent with prefixed scopes
+        return await super().exchange_refresh_token(client, refresh_token, prefixed_scopes)
